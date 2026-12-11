@@ -1,4 +1,5 @@
 import { memo, useLayoutEffect, useRef } from 'react';
+import { registerObjectNode, unregisterObjectNode } from './invZoom';
 import { ink } from './paint/ink';
 import { ImageIcon, Lock } from 'lucide-react';
 import GeoGebraWidget from './GeoGebraWidget';
@@ -244,7 +245,6 @@ function DrawStroke({ obj }) {
 
 function BoardObject({
   obj,
-  zoom,
   selected,
   handles,
   editing,
@@ -285,9 +285,16 @@ function BoardObject({
   const knobs = obj.type === 'shape' ? shapeKnobs(obj.props.shape, obj.props) : [];
   const anchors = obj.type === 'shape' ? solidAnchors(obj.props.shape, obj.props.depth, obj.props) : null;
   const showDepth = obj.type === 'shape' && isSolid(obj.props.shape) && !(obj.props.shape === 'pyramid3' && Array.isArray(obj.props.base));
+  const rootRef = useRef(null);
+
+  useLayoutEffect(() => {
+    registerObjectNode(obj.id, rootRef.current);
+    return () => unregisterObjectNode(obj.id);
+  }, [obj.id]);
 
   return (
     <div
+      ref={rootRef}
       data-object={obj.id}
       className="absolute"
       style={{ left: obj.x, top: obj.y, width: obj.w, height: obj.h }}
@@ -471,7 +478,6 @@ function BoardObject({
               materialId={obj.props.materialId || ''}
               controls={obj.props.controls || []}
               texts={obj.props.texts || []}
-              zoom={zoom}
               interactive={interactiveGeo}
               boardObjectId={obj.id}
               onCamera={(wire) => onGeoCamera?.(obj.id, wire)}

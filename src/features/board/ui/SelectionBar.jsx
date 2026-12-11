@@ -12,7 +12,7 @@ export default function SelectionBar({ store, selectedIds, editingId, frozen, on
   const isEqual = useCallback((a, b) => sameIdList(a, b) || frozen(), [frozen]);
   const objects = useStoreSelector(store, selectObjects, isEqual);
   useLayoutEffect(() => {
-    onRendered?.();
+    onRendered?.(true);
   });
   if (!objects.length) return null;
   const first = objects[0];

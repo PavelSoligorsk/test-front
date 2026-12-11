@@ -49,10 +49,15 @@ const StoreObject = memo(function StoreObject({ store, motion, id, selfId, peerI
  * Объекты холста. Сам слой перерисовывается, только когда меняется набор видимых
  * объектов или выделение; каждый объект подписан на себя.
  */
-function ObjectLayer({ store, motion, camera, viewSize, selectedIds, editingId, teacher, selfId, peers, callbacks }) {
+function ObjectLayer({ store, motion, camera, cameraRef, viewSize, selectedIds, editingId, teacher, selfId, peers, callbacks }) {
   const peerIds = useMemo(() => new Set((peers || []).map((peer) => peer.clientId)), [peers]);
   const keep = useMemo(() => new Set(editingId ? [...selectedIds, editingId] : selectedIds), [selectedIds, editingId]);
-  const rect = useMemo(() => cullingRect(camera, viewSize), [camera, viewSize]);
+  // Кадр в ref новее состояния React: чужой штрих и свой готовый штрих сверяем с тем, что на экране.
+  const live = cameraRef?.current || camera;
+  const rect = useMemo(
+    () => cullingRect(live, viewSize),
+    [live.x, live.y, live.zoom, viewSize],
+  );
   const selectIds = useCallback((objects) => visibleIds(objects, rect, keep), [rect, keep]);
   const ids = useStoreSelector(store, selectIds, sameIdList);
   const single = selectedIds.length === 1;
@@ -63,7 +68,6 @@ function ObjectLayer({ store, motion, camera, viewSize, selectedIds, editingId, 
       store={store}
       motion={motion}
       id={id}
-      zoom={camera.zoom}
       teacher={teacher}
       selected={selected.has(id)}
       handles={single && selected.has(id)}

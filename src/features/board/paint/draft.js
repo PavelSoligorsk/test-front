@@ -5,6 +5,60 @@ import { appendFigures, shapeFigures } from '../shapes';
 // Черновики поверх холста, пока идёт жест: линия кисти, рамка выделения, ломаная,
 // будущая фигура и отрезок. Это временная графика, а не объекты документа.
 
+// Живой штрих рисуется в экранных координатах, вне трансформированного мира.
+// Иначе браузер держит мир готовой картинкой и линия догоняет перо с опозданием.
+export function renderPenScreen(host, draft, cam) {
+  if (!host) return;
+  if (!draft?.points?.length || !cam) {
+    host.replaceChildren();
+    return;
+  }
+  const zoom = cam.zoom || 1;
+  const origin = draft.origin || draft.points[0];
+  const ox = cam.x + origin.x * zoom;
+  const oy = cam.y + origin.y * zoom;
+  const d = smoothPath(draft.points.map((point) => ({
+    x: cam.x + point.x * zoom - ox,
+    y: cam.y + point.y * zoom - oy,
+  })));
+  const width = String((draft.width || 2) * zoom);
+  const wrap = host.firstChild;
+  const path = wrap?.dataset?.pen === '1' ? wrap.querySelector('path') : null;
+  if (path) {
+    wrap.style.left = `${ox}px`;
+    wrap.style.top = `${oy}px`;
+    path.setAttribute('d', d);
+    path.setAttribute('stroke', draft.color);
+    path.setAttribute('stroke-width', width);
+    return;
+  }
+  host.replaceChildren();
+  const node = document.createElement('div');
+  node.dataset.pen = '1';
+  node.style.position = 'absolute';
+  node.style.left = `${ox}px`;
+  node.style.top = `${oy}px`;
+  node.style.width = '12px';
+  node.style.height = '12px';
+  node.style.overflow = 'visible';
+  node.style.pointerEvents = 'none';
+  const pen = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  pen.setAttribute('width', '12');
+  pen.setAttribute('height', '12');
+  pen.style.display = 'block';
+  pen.style.overflow = 'visible';
+  const line = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  line.setAttribute('d', d);
+  line.setAttribute('fill', 'none');
+  line.setAttribute('stroke', draft.color);
+  line.setAttribute('stroke-width', width);
+  line.setAttribute('stroke-linecap', 'round');
+  line.setAttribute('stroke-linejoin', 'round');
+  pen.appendChild(line);
+  node.appendChild(pen);
+  host.appendChild(node);
+}
+
 export function renderDraft(host, draft, zoom) {
   if (!host) return;
   if (draft?.kind === 'pen' && draft.points.length) {

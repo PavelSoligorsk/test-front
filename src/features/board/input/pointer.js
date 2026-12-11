@@ -115,12 +115,12 @@ export function createPointerInput({ refs, store, cam, board }) {
     selectedIdsRef,
     readOnlyRef,
     spaceRef,
+    ctrlRef,
     hintRef,
     fileRef,
     imagePointRef,
     dragCleanupRef,
     draftRef,
-    viewportRef,
     cameraRef,
   } = refs;
   const {
@@ -173,6 +173,30 @@ export function createPointerInput({ refs, store, cam, board }) {
     return cam.clientToWorld(event.clientX, event.clientY);
   }
 
+  // У стилуса в pointer-событии часто нет ctrlKey, даже когда Ctrl зажат.
+  function ctrlHeld(event) {
+    return Boolean(
+      ctrlRef?.current
+      || event.ctrlKey
+      || event.metaKey
+      || event.getModifierState?.('Control')
+      || event.getModifierState?.('Meta'),
+    );
+  }
+
+  function startStylusZoom(event) {
+    event.preventDefault();
+    dragRef.current = {
+      kind: 'zoom',
+      pointerId: event.pointerId,
+      y: event.clientY,
+      zoom: cameraRef.current.zoom,
+    };
+    cam.armZoom();
+    paintCursor();
+    trackPointer(event);
+  }
+
   function finishLaser(drag) {
     if (drag.points.length < 2) return;
     const points = drag.points.map(roundPoint);
@@ -211,10 +235,12 @@ export function createPointerInput({ refs, store, cam, board }) {
   }
 
   function startPinch() {
-    const viewport = viewportRef.current;
     const points = [...touchesRef.current.values()].slice(0, 2);
-    if (!viewport || points.length < 2) return;
-    const rect = viewport.getBoundingClientRect();
+    if (points.length < 2) return;
+    cam.beginGesture();
+    cam.armZoom();
+    const rect = cam.viewportRect();
+    if (!rect) return;
     const [a, b] = points;
     dragRef.current = {
       kind: 'pinch',
@@ -228,10 +254,10 @@ export function createPointerInput({ refs, store, cam, board }) {
 
   function pinchMove() {
     const drag = dragRef.current;
-    const viewport = viewportRef.current;
     const points = [...touchesRef.current.values()].slice(0, 2);
-    if (!drag || drag.kind !== 'pinch' || !viewport || points.length < 2) return;
-    const rect = viewport.getBoundingClientRect();
+    if (!drag || drag.kind !== 'pinch' || points.length < 2) return;
+    const rect = cam.viewportRect();
+    if (!rect) return;
     const [a, b] = points;
     const dist = Math.max(1, Math.hypot(b.x - a.x, b.y - a.y));
     const mid = { x: (a.x + b.x) / 2 - rect.left, y: (a.y + b.y) / 2 - rect.top };
@@ -293,7 +319,7 @@ export function createPointerInput({ refs, store, cam, board }) {
     if (hintRef.current) hintRef.current.style.display = '';
     try {
       if (!drag) return;
-      if (drag.kind === 'pan') return;
+      if (drag.kind === 'pan' || drag.kind === 'zoom') return;
       if (drag.kind === 'eraser') {
         if (drag.dirty && drag.origin) pushHistory(drag.origin);
         pruneSelection();
@@ -401,6 +427,12 @@ export function createPointerInput({ refs, store, cam, board }) {
       return;
     }
 
+    if (drag.kind === 'zoom') {
+      const dy = event.clientY - drag.y;
+      cam.zoomAt(drag.zoom * Math.exp(-dy * 0.0045), event.clientX, event.clientY);
+      return;
+    }
+
     const world = toWorld(event);
     if (!world) return;
     const currentStyle = styleRef.current;
@@ -408,6 +440,13 @@ export function createPointerInput({ refs, store, cam, board }) {
 
     if (drag.kind === 'marquee') {
       paintDraft({ kind: 'marquee', ...rectFromPoints(drag.start, world) });
+      return;
+    }
+
+    if (drag.kind === 'pen' && !drag.laser && ctrlHeld(event)) {
+      paintDraft(null);
+      setPenActive(false);
+      startStylusZoom(event);
       return;
     }
 
@@ -530,6 +569,7 @@ export function createPointerInput({ refs, store, cam, board }) {
     if (target?.closest('[data-geo-live]')) return;
     if (target?.closest('textarea, input')) return;
     if (target?.closest('[data-chrome]')) return;
+    cam.beginGesture();
 
     if (event.pointerType === 'touch') {
       touchesRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
@@ -542,6 +582,12 @@ export function createPointerInput({ refs, store, cam, board }) {
     }
     if (dragRef.current) return;
     if (event.button !== 0 && event.button !== 1 && event.button !== 2) return;
+
+    // Ctrl и движение вверх-вниз меняет масштаб. Стилус часто приходит как мышь и без ctrlKey.
+    if (event.button === 0 && ctrlHeld(event)) {
+      startStylusZoom(event);
+      return;
+    }
 
     pointerClientRef.current = { x: event.clientX, y: event.clientY };
     const world = toWorld(event);

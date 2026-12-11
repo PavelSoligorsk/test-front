@@ -95,8 +95,9 @@ import { answersMatch } from './studentsApi';
 import { clearPracticePatch, isPracticeKey, practiceKey } from './practiceAnswers';
 import { LASER_COLOR, LASER_FADE_MS, LASER_WIDTH, MAX_OBJECTS, SEND_MS } from './constants';
 import BoardSidePanes from './ui/BoardSidePanes';
-import { renderDraft } from './paint/draft';
+import { renderDraft, renderPenScreen } from './paint/draft';
 import { paintGuides as renderGuides } from './paint/guides';
+import { paintInvZoom } from './invZoom';
 import { ink } from './paint/ink';
 import { playLaser } from './paint/laser';
 import IconButton from './ui/IconButton';
@@ -172,7 +173,7 @@ const TOOL_CODES = {
   KeyG: 'geogebra',
 };
 
-const DRAG_HIDES_BAR = new Set(['move', 'resize', 'arrow-end', 'depth', 'shape-knob', 'poly-point', 'apex', 'base-point', 'marquee', 'pinch']);
+const DRAG_HIDES_BAR = new Set(['move', 'resize', 'arrow-end', 'depth', 'shape-knob', 'poly-point', 'apex', 'base-point', 'marquee', 'pinch', 'zoom']);
 const GEO_XML_MS = 200;
 const GEO_XML_MOVING_MS = 1000;
 const GEO_SAVE_MS = 4000;
@@ -220,12 +221,15 @@ export default function BoardEditor({
 
   const viewportRef = useRef(null);
   const worldRef = useRef(null);
+  const gridRef = useRef(null);
   const draftHostRef = useRef(null);
+  const penHostRef = useRef(null);
   const laserHostRef = useRef(null);
   const ownLaserRef = useRef({ at: 0, key: '' });
   const guideHostRef = useRef(null);
   const groupBoxRef = useRef(null);
   const barRef = useRef(null);
+  const barSizeRef = useRef({ w: 0, h: 0 });
   const zoomLabelRef = useRef(null);
   const hintRef = useRef(null);
   const [store] = useState(() => createBoardStore(initialBoard.objects || []));
@@ -268,6 +272,7 @@ export default function BoardEditor({
   const liveRef = useRef({});
   const mountedRef = useRef(true);
   const spaceRef = useRef(false);
+  const ctrlRef = useRef(false);
   const geoTimerRef = useRef(null);
   const [geoXmlTimer] = useState(createEarliestTimer);
   const geoLayoutTimerRef = useRef(0);
@@ -313,6 +318,7 @@ export default function BoardEditor({
     boardId: initialBoard.id,
     viewportRef,
     worldRef,
+    gridRef,
     zoomLabelRef,
     surfaceRef,
     isDragging,
@@ -907,25 +913,31 @@ export default function BoardEditor({
     return store.get().filter((obj) => set.has(obj.id));
   }
 
-  function paintSelectionUi() {
-    const viewport = viewportRef.current;
-    if (!viewport) return;
+  function paintSelectionUi(measure = false) {
     const list = selectedList();
     const bounds = boundsOf(list);
-    const cam = cameraRef.current;
+    const view = cameraRef.current;
     const group = groupBoxRef.current;
+    const groupOn = Boolean(list.length > 1 && bounds && group);
     if (group) {
-      if (list.length > 1 && bounds) {
-        group.style.display = 'block';
-        group.style.left = `${bounds.x}px`;
-        group.style.top = `${bounds.y}px`;
-        group.style.width = `${bounds.w}px`;
-        group.style.height = `${bounds.h}px`;
-        group.style.outline = `calc(1.5px * var(--inv-zoom, 1)) solid ${SELECTION_COLOR}`;
-      } else {
+      if (groupOn) {
+        const left = `${bounds.x}px`;
+        const top = `${bounds.y}px`;
+        const width = `${bounds.w}px`;
+        const height = `${bounds.h}px`;
+        if (group.style.display !== 'block') group.style.display = 'block';
+        if (group.style.left !== left) group.style.left = left;
+        if (group.style.top !== top) group.style.top = top;
+        if (group.style.width !== width) group.style.width = width;
+        if (group.style.height !== height) group.style.height = height;
+        if (!group.style.outline) {
+          group.style.outline = `calc(1.5px * var(--inv-zoom, 1)) solid ${SELECTION_COLOR}`;
+        }
+      } else if (group.style.display !== 'none') {
         group.style.display = 'none';
       }
     }
+    paintInvZoom(view.zoom, selectedIdsRef.current, groupOn ? group : null);
     const bar = barRef.current;
     if (!bar) return;
     const drag = dragRef.current;
@@ -934,13 +946,20 @@ export default function BoardEditor({
       bar.style.visibility = 'hidden';
       return;
     }
-    const width = viewport.clientWidth;
-    const height = viewport.clientHeight;
-    const barW = bar.offsetWidth;
-    const barH = bar.offsetHeight;
-    let left = cam.x + (bounds.x + bounds.w / 2) * cam.zoom - barW / 2;
-    let top = cam.y + bounds.y * cam.zoom - barH - 16;
-    if (top < 60) top = cam.y + (bounds.y + bounds.h) * cam.zoom + 16;
+    const box = cam.viewportRect();
+    const width = box?.width || 0;
+    const height = box?.height || 0;
+    if (measure || barSizeRef.current.w <= 0) {
+      const w = bar.offsetWidth;
+      const h = bar.offsetHeight;
+      if (w > 0 && h > 0) barSizeRef.current = { w, h };
+    }
+    const barW = barSizeRef.current.w;
+    const barH = barSizeRef.current.h;
+    if (barW <= 0 || barH <= 0) return;
+    let left = view.x + (bounds.x + bounds.w / 2) * view.zoom - barW / 2;
+    let top = view.y + bounds.y * view.zoom - barH - 16;
+    if (top < 60) top = view.y + (bounds.y + bounds.h) * view.zoom + 16;
     const phone = width < 720;
     const topLimit = phone ? 72 : 60;
     const bottomLimit = phone ? 76 : 8;
@@ -989,6 +1008,8 @@ export default function BoardEditor({
     const kind = dragRef.current?.kind;
     el.style.cursor = kind === 'pan' || kind === 'pinch'
       ? 'grabbing'
+      : kind === 'zoom'
+        ? 'ns-resize'
       : (spaceRef.current || current === 'hand')
         ? 'grab'
         : (current === 'pen' || current === 'laser' || current === 'eraser' || current === 'shape' || current === 'arrow' || current === 'sticky')
@@ -1011,7 +1032,14 @@ export default function BoardEditor({
 
   function paintDraft(draft) {
     draftRef.current = draft;
-    renderDraft(draftHostRef.current, draft, cameraRef.current.zoom);
+    const camState = cameraRef.current;
+    if (draft?.kind === 'pen') {
+      renderPenScreen(penHostRef.current, draft, camState);
+      if (draftHostRef.current?.childElementCount) renderDraft(draftHostRef.current, null, camState.zoom);
+      return;
+    }
+    if (penHostRef.current?.childElementCount) renderPenScreen(penHostRef.current, null, camState);
+    renderDraft(draftHostRef.current, draft, camState.zoom);
   }
 
   function pasteTarget() {
@@ -1952,6 +1980,7 @@ export default function BoardEditor({
         selectedIdsRef,
         readOnlyRef,
         spaceRef,
+        ctrlRef,
         hintRef,
         fileRef,
         imagePointRef,
@@ -1983,6 +2012,7 @@ export default function BoardEditor({
 
   useEffect(() => {
     const onKeyDown = (event) => {
+      if (event.key === 'Control' || event.key === 'Meta') ctrlRef.current = true;
       const target = event.target instanceof Element ? event.target : null;
       if (target?.closest('[data-geo-live]')) return;
       const typing = isTypingTarget(target);
@@ -2087,10 +2117,15 @@ export default function BoardEditor({
       setTool(nextTool);
     };
     const onKeyUp = (event) => {
+      if (event.key === 'Control' || event.key === 'Meta') ctrlRef.current = false;
       if (event.code === 'Space') {
         spaceRef.current = false;
         paintCursor();
       }
+    };
+    const onBlur = () => {
+      ctrlRef.current = false;
+      spaceRef.current = false;
     };
     const onCopy = (event) => {
       if (isTypingTarget(event.target) || isTypingTarget(document.activeElement)) return;
@@ -2138,6 +2173,7 @@ export default function BoardEditor({
     };
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
     window.addEventListener('copy', onCopy);
     window.addEventListener('cut', onCopy);
     window.addEventListener('paste', onPaste);
@@ -2147,6 +2183,7 @@ export default function BoardEditor({
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
       window.removeEventListener('copy', onCopy);
       window.removeEventListener('cut', onCopy);
       window.removeEventListener('paste', onPaste);
@@ -2322,14 +2359,16 @@ export default function BoardEditor({
         onDragOver={pointerHandlers.onDragOver}
         onDrop={pointerHandlers.onDrop}
       >
+        <div ref={gridRef} aria-hidden="true" className="pointer-events-none absolute inset-0 z-0" />
         <div
           ref={worldRef}
-          className="absolute left-0 top-0 h-0 w-0 origin-top-left overflow-visible"
+          className="absolute left-0 top-0 z-[1] h-0 w-0 origin-top-left overflow-visible"
         >
           <ObjectLayer
             store={store}
             motion={motion}
             camera={camera}
+            cameraRef={cameraRef}
             viewSize={viewSize}
             selectedIds={selectedIds}
             editingId={editingId}
@@ -2343,6 +2382,7 @@ export default function BoardEditor({
           <div ref={draftHostRef} className="pointer-events-none absolute left-0 top-0" />
           <div ref={laserHostRef} className="pointer-events-none absolute left-0 top-0 z-10" />
         </div>
+        <div ref={penHostRef} className="pointer-events-none absolute inset-0 z-[2] overflow-visible" />
       </div>
 
       {canvasEmpty && (
